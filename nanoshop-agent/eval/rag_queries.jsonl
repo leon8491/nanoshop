@@ -1,0 +1,12 @@
+{"query": "ASOS discount codes UK fashion", "expected_doc_type": "offer", "note": "offer query — brand + discount"}
+{"query": "Nike brand information", "expected_doc_type": "brand", "note": "brand query — brand name lookup"}
+{"query": "20% off clothing deals", "expected_doc_type": "offer", "note": "offer query — discount percentage"}
+{"query": "fashion merchant websites domains", "expected_doc_type": "brand", "note": "brand query — merchant/domain lookup"}
+{"query": "coupon codes electronics gadgets", "expected_doc_type": "offer", "note": "offer query — coupon + category"}
+{"query": "sports brand company information", "expected_doc_type": "brand", "note": "brand query — sports category"}
+{"query": "free shipping promo deal", "expected_doc_type": "offer", "note": "offer query — shipping promo"}
+{"query": "luxury fashion brand retailer", "expected_doc_type": "brand", "note": "brand query — luxury retail"}
+{"query": "discount voucher sale AU Australia", "expected_doc_type": "offer", "note": "offer query — country-specific deal"}
+{"query": "music instrument store merchant", "expected_doc_type": "brand", "note": "brand query — niche merchant"}
+{"query": "selected items percent off promo code", "expected_doc_type": "offer", "note": "offer query — generic discount phrasing"}
+{"query": "brand domains website online store", "expected_doc_type": "brand", "note": "brand query — domain/website lookup"}

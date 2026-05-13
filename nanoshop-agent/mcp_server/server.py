@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from mcp.server.fastmcp import FastMCP
 
 from mcp_server.tools.intent import parse_intent
-from mcp_server.tools.retrieval import search_products_impl
+from mcp_server.tools.retrieval import search_products_impl, rag_search_impl
 from mcp_server.tools.product import get_product_detail_impl
 from mcp_server.tools.ranking import rank_products_impl
 from mcp_server.tools.verifier import verify_recommendation_impl
@@ -79,6 +79,105 @@ def verify_recommendation(intent: dict, product_ids: list[str]) -> dict:
         return verify_recommendation_impl(intent, product_ids)
     except Exception as e:
         return {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# 6. explain_recommendation  (V2: evidence-grounded report)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def explain_recommendation(intent: dict, product_ids: list[str]) -> dict:
+    """Merge rank + verify results into a structured evidence report.
+
+    For each product returns:
+      - final_score and score_breakdown
+      - allowed_to_recommend (from verifier)
+      - pros / cons / risks — each item has {text, source, field}
+      - warnings (non-blocking issues like stale price data)
+      - failed_checks (blocking issues)
+    """
+    try:
+        rank_result = rank_products_impl(intent, product_ids)
+        verify_result = verify_recommendation_impl(intent, product_ids)
+
+        rank_by_id = {r["id"]: r for r in rank_result["ranked"]}
+        verify_by_id = {v["product_id"]: v for v in verify_result["verifications"]}
+
+        reports = []
+        for pid in product_ids:
+            ranked = rank_by_id.get(pid)
+            verified = verify_by_id.get(pid)
+            if not ranked and not verified:
+                reports.append({"product_id": pid, "error": "not found"})
+                continue
+
+            failed_checks = []
+            warnings = []
+            if verified:
+                for c in verified.get("checks", []):
+                    if not c["passed"]:
+                        if c.get("warning_only"):
+                            warnings.append({"check": c["name"], "detail": c["detail"]})
+                        else:
+                            failed_checks.append({"check": c["name"], "detail": c["detail"]})
+
+            report: dict = {
+                "product_id": pid,
+                "title": ranked.get("title") if ranked else None,
+                "price": ranked.get("price") if ranked else None,
+                "source_url": ranked.get("source_url") if ranked else None,
+                "allowed_to_recommend": verified.get("allowed_to_recommend", False) if verified else False,
+                "final_score": ranked.get("final_score") if ranked else None,
+                "score_breakdown": ranked.get("score_breakdown") if ranked else {},
+                "pros":  ranked.get("pros", []) if ranked else [],
+                "cons":  ranked.get("cons", []) if ranked else [],
+                "risks": ranked.get("risks", []) if ranked else [],
+                "failed_checks": failed_checks,
+                "warnings": warnings,
+            }
+            reports.append(report)
+
+        # sort: allowed first, then by final_score desc
+        reports.sort(key=lambda r: (
+            not r.get("allowed_to_recommend", False),
+            -(r.get("final_score") or 0),
+        ))
+
+        return {
+            "reports": reports,
+            "allowed_count": sum(1 for r in reports if r.get("allowed_to_recommend")),
+            "total_count": len(reports),
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# 7. rag_search  (RAG v2: hybrid retrieval over Kindred dataset)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def rag_search(
+    query: str,
+    top_k: int = 5,
+    doc_type: str = "all",
+    filters: dict | None = None,
+) -> dict:
+    """Search the Kindred ecommerce dataset using hybrid RAG (dense + sparse + field).
+
+    Args:
+        query:    Natural language search query (brand name, offer description, etc.)
+        top_k:    Maximum number of results to return (default 5).
+        doc_type: Filter by document type — "brand", "offer", or "all" (default).
+        filters:  Optional metadata filters, e.g. {"brand": "ASOS"}.
+
+    Returns a dict with:
+        - results: list of {chunk_id, doc_id, doc_type, text, score, metadata}
+        - evidence: list of {text, source, field, score}
+        - total: number of results returned
+        - query: the original query
+    """
+    return rag_search_impl(query=query, top_k=top_k, doc_type=doc_type, filters=filters)
 
 
 # ---------------------------------------------------------------------------

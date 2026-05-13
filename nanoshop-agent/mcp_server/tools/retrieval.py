@@ -264,6 +264,104 @@ def search_products_impl(intent: dict, top_k: int = 10) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# RAG search — Kindred ecommerce dataset via RAGService
+# ---------------------------------------------------------------------------
+
+_DEFAULT_RAG_INDEX_DIR = Path(__file__).parents[2] / ".rag_index"
+
+_rag_service = None
+_rag_load_error: str | None = None
+
+
+def _get_rag_service():
+    global _rag_service, _rag_load_error
+    if _rag_service is not None:
+        return _rag_service
+    if _rag_load_error is not None:
+        return None
+
+    import os
+    index_dir = Path(os.getenv("RAG_INDEX_DIR", str(_DEFAULT_RAG_INDEX_DIR)))
+    if not index_dir.exists():
+        _rag_load_error = (
+            "RAG index not found. Run scripts/build_rag_index.py first."
+        )
+        return None
+
+    try:
+        from mcp_server.rag.config import RAGConfig
+        from mcp_server.rag.service import RAGService
+        cfg = RAGConfig(index_dir=index_dir)
+        _rag_service = RAGService.load(index_dir, config=cfg)
+    except Exception as exc:
+        _rag_load_error = f"Failed to load RAGService: {exc}"
+
+    return _rag_service
+
+
+def rag_search_impl(
+    query: str,
+    top_k: int = 5,
+    doc_type: str | None = None,
+    filters: dict | None = None,
+) -> dict:
+    """Search the Kindred ecommerce dataset using hybrid RAG.
+
+    Args:
+        query:    Natural language search query.
+        top_k:    Maximum results to return (default 5).
+        doc_type: "brand", "offer", or None / "all" for both.
+        filters:  Optional metadata filters (e.g. {"brand": "ASOS"}).
+
+    Returns a dict with keys: query, total, results, evidence.
+    On error returns {"error": "<message>"}.
+    """
+    svc = _get_rag_service()
+    if svc is None:
+        return {"error": _rag_load_error or "RAGService unavailable"}
+
+    resolved_doc_type = doc_type or "all"
+    if resolved_doc_type not in ("brand", "offer", "all"):
+        return {"error": f"Invalid doc_type '{doc_type}'. Must be 'brand', 'offer', or 'all'."}
+
+    try:
+        from mcp_server.rag.schemas import RAGSearchRequest
+        request = RAGSearchRequest(
+            query=query,
+            top_k=top_k,
+            doc_type=resolved_doc_type,  # type: ignore[arg-type]
+            filters=filters or {},
+        )
+        response = svc.search(request)
+        return {
+            "query": response.query,
+            "total": response.total,
+            "results": [
+                {
+                    "chunk_id": r.chunk.chunk_id,
+                    "doc_id": r.chunk.doc_id,
+                    "doc_type": r.chunk.doc_type,
+                    "text": r.chunk.text,
+                    "score": r.score,
+                    "metadata": r.chunk.metadata,
+                }
+                for r in response.results
+            ],
+            "evidence": [
+                {
+                    "text": e.text,
+                    "source": e.source,
+                    "field": e.field,
+                    "score": e.score,
+                }
+                for e in response.evidence
+            ],
+        }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
 # Smoke tests
 # ---------------------------------------------------------------------------
 

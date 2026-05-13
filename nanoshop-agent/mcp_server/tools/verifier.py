@@ -29,8 +29,8 @@ _CATEGORY_ALIASES: dict[str, list[str]] = {
     "相机":   ["相机", "camera"],
 }
 
-# How many days before updated_at is considered stale
-_STALE_DAYS = 180
+# How many days before updated_at is considered stale (warning only, not a hard block)
+_STALE_DAYS = 400
 
 # ---------------------------------------------------------------------------
 # Individual checks
@@ -271,9 +271,11 @@ def verify_recommendation_impl(intent: dict, product_ids: list[str]) -> dict:
             _check_must_have(entry, intent),
             _check_avoid_conflict(entry, intent),
             _check_has_evidence(entry),
-            _check_price_recent(entry),
             _check_not_contradictory(entry, intent),
         ]
+        # price_recent is advisory only — stale data is a caveat, not a blocker
+        price_check = _check_price_recent(entry)
+        price_check["warning_only"] = True
 
         allowed = all(c["passed"] for c in checks)
         reasons: list[str] = []
@@ -282,11 +284,13 @@ def verify_recommendation_impl(intent: dict, product_ids: list[str]) -> dict:
                 reasons.append(f"[OK] {c['name']}: {c['detail']}")
             else:
                 reasons.append(f"[FAIL] {c['name']}: {c['detail']}")
+        if not price_check["passed"]:
+            reasons.append(f"[WARN] {price_check['name']}: {price_check['detail']}")
 
         verifications.append({
             "product_id": pid,
             "allowed_to_recommend": allowed,
-            "checks": checks,
+            "checks": checks + [price_check],
             "reasons": reasons,
         })
 
