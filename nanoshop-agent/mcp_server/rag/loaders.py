@@ -158,3 +158,57 @@ def load_all(config) -> list[RAGDocument]:  # type: ignore[type-arg]
     return load_brands(config) + load_offers(config)
 
 
+# ---------------------------------------------------------------------------
+# Converters
+# ---------------------------------------------------------------------------
+
+def _brand_to_doc(raw: dict) -> RAGDocument:
+    brand_id = raw["brand_id"].strip()
+    name = (raw.get("name") or "").strip()
+    domains: list[str] = raw.get("domains") or []
+    if isinstance(domains, str):
+        domains = [domains]
+
+    title = name or brand_id
+    text = " ".join(filter(None, [name] + domains))
+
+    return RAGDocument(
+        doc_id=brand_id,
+        doc_type="brand",
+        title=title,
+        text=text,
+        metadata={
+            "brand_id": brand_id,
+            "name": name,
+            "logo": raw.get("logo") or None,
+            "domains": domains,
+        },
+    )
+
+
+def _offer_to_doc(row: dict) -> RAGDocument:
+    offer_id   = row["id"].strip()
+    brand_name = (row.get("brand_name") or "").strip()
+    summary    = (row.get("summary") or "").strip()
+    sample_q   = (row.get("sample_q") or "").strip()
+    country    = (row.get("country_code") or "").strip()
+    redeem_url = (row.get("redeem_url") or "").strip()
+
+    title = summary or sample_q or brand_name or offer_id
+    text  = " ".join(filter(None, [brand_name, summary, sample_q, country]))
+
+    return RAGDocument(
+        doc_id=offer_id,
+        doc_type="offer",
+        title=title,
+        text=text,
+        metadata={
+            "id": offer_id,
+            "brand_id": (row.get("brand_id") or "").strip(),
+            "brand_name": brand_name,
+            "summary": summary or None,
+            "redeem_url": redeem_url or None,
+            "sample_q": sample_q or None,
+            "country_code": country or None,
+        },
+    )

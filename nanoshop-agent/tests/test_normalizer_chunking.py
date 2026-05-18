@@ -128,11 +128,14 @@ def test_chunk_id_format_single_chunk():
 
 
 def test_chunk_id_format_multiple_chunks():
-    doc = _make_doc(text="a" * 100)
+    doc = RAGDocument.model_construct(
+        doc_id="u-001", doc_type="article", title="T",
+        text="a" * 100, metadata={},
+    )
     chunks = chunk_document(doc, max_chars=30)
     assert len(chunks) > 1
     for i, chunk in enumerate(chunks):
-        assert chunk.chunk_id == f"b-001::chunk_{i}"
+        assert chunk.chunk_id == f"u-001::chunk_{i}"
 
 
 def test_chunk_metadata_not_lost():
@@ -144,13 +147,17 @@ def test_chunk_metadata_not_lost():
 
 
 def test_chunk_metadata_preserved_across_splits():
-    doc = _make_doc(text="x" * 200)
+    meta = {"brand_id": "b-001", "name": "Test", "domains": ["test.com"]}
+    doc = RAGDocument.model_construct(
+        doc_id="b-001", doc_type="article", title="T",
+        text="x" * 200, metadata=meta,
+    )
     chunks = chunk_document(doc, max_chars=50)
     assert len(chunks) > 1
     for chunk in chunks:
-        assert chunk.metadata == doc.metadata
-        assert chunk.doc_id == doc.doc_id
-        assert chunk.doc_type == doc.doc_type
+        assert chunk.metadata == meta
+        assert chunk.doc_id == "b-001"
+        assert chunk.doc_type == "article"
 
 
 def test_chunk_documents_all_chunks_have_correct_ids():
@@ -165,3 +172,81 @@ def test_chunk_default_one_chunk_per_short_doc():
     chunks = chunk_document(doc)
     assert len(chunks) == 1
     assert chunks[0].chunk_index == 0
+
+
+# ---------------------------------------------------------------------------
+# chunk_document — record-level chunking
+# ---------------------------------------------------------------------------
+
+def test_offer_long_text_produces_one_chunk():
+    doc = _make_doc(doc_id="o-001", text="x" * 2000, doc_type="offer")
+    chunks = chunk_document(doc, max_chars=100)
+    assert len(chunks) == 1
+    assert chunks[0].chunk_id == "o-001::chunk_0"
+    assert chunks[0].chunk_index == 0
+    assert chunks[0].text == "x" * 2000
+
+
+def test_brand_long_text_produces_one_chunk():
+    doc = _make_doc(doc_id="b-999", text="y" * 2000, doc_type="brand")
+    chunks = chunk_document(doc, max_chars=100)
+    assert len(chunks) == 1
+    assert chunks[0].chunk_id == "b-999::chunk_0"
+
+
+def test_record_chunk_metadata_preserved():
+    row = {
+        "id": "o-001", "brand_id": "b-001", "brand_name": "ASOS",
+        "summary": "20% off", "redeem_url": "https://asos.com/deal",
+        "sample_q": "Discount codes from ASOS in GB", "country_code": "GB",
+    }
+    doc = offer_to_doc(row)
+    chunks = chunk_document(doc, max_chars=10)
+    assert len(chunks) == 1
+    assert chunks[0].metadata["brand_name"] == "ASOS"
+    assert chunks[0].metadata["country_code"] == "GB"
+    assert chunks[0].metadata["redeem_url"] == "https://asos.com/deal"
+
+
+# ---------------------------------------------------------------------------
+# chunk_document — overlap-aware splitting (unstructured doc type)
+# ---------------------------------------------------------------------------
+
+def _make_unstructured(doc_id: str, text: str) -> RAGDocument:
+    return RAGDocument.model_construct(
+        doc_id=doc_id, doc_type="article", title="T",
+        text=text, metadata={"key": "val"},
+    )
+
+
+def test_overlap_chunking_correct_count():
+    # 100 chars, max_chars=40, overlap=10 → step=30
+    # windows: [0:40], [30:70], [60:100], [90:100] → 4 chunks
+    doc = _make_unstructured("u-001", "a" * 100)
+    chunks = chunk_document(doc, max_chars=40, overlap=10)
+    assert len(chunks) == 4
+    assert chunks[0].text == "a" * 40
+    assert chunks[1].text == "a" * 40
+    assert chunks[2].text == "a" * 40
+    assert chunks[3].text == "a" * 10
+
+
+def test_overlap_metadata_preserved():
+    doc = _make_unstructured("u-002", "b" * 100)
+    chunks = chunk_document(doc, max_chars=40, overlap=10)
+    for chunk in chunks:
+        assert chunk.metadata == {"key": "val"}
+        assert chunk.doc_id == "u-002"
+
+
+def test_overlap_gte_max_chars_raises():
+    doc = _make_unstructured("u-003", "c" * 100)
+    with pytest.raises(ValueError, match="overlap"):
+        chunk_document(doc, max_chars=50, overlap=50)
+
+
+def test_record_type_ignores_overlap_validation():
+    # offer with overlap >= max_chars must NOT raise — record path bypasses the guard
+    doc = _make_doc(doc_id="o-002", text="x" * 200, doc_type="offer")
+    chunks = chunk_document(doc, max_chars=10, overlap=10)
+    assert len(chunks) == 1

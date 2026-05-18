@@ -46,6 +46,7 @@ class RAGConfig:
         default_factory=lambda: int(os.getenv("RAG_TOP_K", "10"))
     )
     chunk_size: int = 512
+    overlap: int = 0
 
     # --- store backend: "bm25" | "faiss" | "memory" | "milvus" ---
     store_type: Literal["bm25", "faiss", "memory", "milvus"] = "bm25"

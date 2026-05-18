@@ -81,6 +81,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Limit brands and offers loaded (useful for quick smoke tests).",
     )
+    p.add_argument(
+        "--load-embeddings",
+        default=None,
+        metavar="NPY_PATH",
+        help="Skip embedding encoding and load pre-computed embeddings from this .npy file.",
+    )
     return p.parse_args()
 
 
@@ -111,6 +117,21 @@ def _load_embedding_provider(model_name: str):
             exc,
         )
         sys.exit(1)
+
+
+def _embed_with_progress(provider, chunks: list, batch_size: int = 512):
+    """Encode chunks in batches with a tqdm progress bar."""
+    import numpy as np
+    from tqdm import tqdm
+
+    texts = [c.text for c in chunks]
+    batches = [texts[i:i + batch_size] for i in range(0, len(texts), batch_size)]
+    results = []
+    for batch in tqdm(batches, desc="Encoding", unit="batch",
+                      bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} batches "
+                                 "[{elapsed}<{remaining}, {rate_fmt}]"):
+        results.append(provider.embed_texts(batch))
+    return np.vstack(results)
 
 
 def main() -> None:
@@ -159,49 +180,82 @@ def main() -> None:
     # --- chunk ---
     from mcp_server.rag.chunking import chunk_documents
 
-    logger.info("Chunking (max_chars=%d) …", args.max_chars)
+    logger.info("Chunking (max_chars=%d, overlap=%d) …", args.max_chars, args.overlap)
     t0 = time.perf_counter()
-    chunks = chunk_documents(docs, chunk_size=args.max_chars)
+    chunks = chunk_documents(docs, chunk_size=args.max_chars, overlap=args.overlap)
     logger.info(
         "Created %d chunks from %d documents in %.1fs",
         len(chunks), len(docs), time.perf_counter() - t0,
     )
 
-    # --- load embedding model ---
-    logger.info("Loading embedding model '%s' …", args.embedding_model)
-    provider = _load_embedding_provider(args.embedding_model)
-    logger.info("Embedding model loaded (dim=%d)", provider.dim)
-
     # --- build embeddings ---
-    logger.info("Encoding %d chunks …", len(chunks))
+    import numpy as np
+
+    if args.load_embeddings:
+        emb_path = Path(args.load_embeddings)
+        if not emb_path.exists():
+            logger.error("Embeddings file not found: %s", emb_path)
+            sys.exit(1)
+        logger.info("Loading pre-computed embeddings from %s …", emb_path)
+        t0 = time.perf_counter()
+        embeddings = np.load(str(emb_path))
+        logger.info(
+            "Loaded embeddings shape %s in %.1fs", embeddings.shape, time.perf_counter() - t0,
+        )
+        if len(embeddings) != len(chunks):
+            logger.error(
+                "Embeddings count (%d) != chunks count (%d). "
+                "Make sure the dataset and chunking params match the original build.",
+                len(embeddings), len(chunks),
+            )
+            sys.exit(1)
+    else:
+        # --- load embedding model ---
+        logger.info("Loading embedding model '%s' …", args.embedding_model)
+        provider = _load_embedding_provider(args.embedding_model)
+        logger.info("Embedding model loaded (dim=%d)", provider.dim)
+
+        logger.info("Encoding %d chunks …", len(chunks))
+        t0 = time.perf_counter()
+        embeddings = _embed_with_progress(provider, chunks)
+        logger.info(
+            "Encoded %d chunks → shape %s in %.1fs",
+            len(chunks), embeddings.shape, time.perf_counter() - t0,
+        )
+
+    # --- persist embeddings first, then free the array before building stores ---
+    index_dir.mkdir(parents=True, exist_ok=True)
+    emb_save_path = index_dir / "embeddings.npy"
+    logger.info("Saving embeddings to %s …", emb_save_path)
     t0 = time.perf_counter()
-    texts = [c.text for c in chunks]
-    embeddings = provider.embed_texts(texts)
-    logger.info(
-        "Encoded %d chunks → shape %s in %.1fs",
-        len(chunks), embeddings.shape, time.perf_counter() - t0,
-    )
+    np.save(str(emb_save_path), embeddings)
+    logger.info("Embeddings saved in %.1fs", time.perf_counter() - t0)
+    emb_dim = embeddings.shape[1]
+    del embeddings
 
     # --- build and save LocalVectorStore ---
     from mcp_server.rag.vector_store import LocalVectorStore
 
     logger.info("Building LocalVectorStore …")
+    t0 = time.perf_counter()
     dense_store = LocalVectorStore()
-    dense_store.add_chunks(chunks, embeddings)
+    dense_store.add_chunks(chunks, np.load(str(emb_save_path), mmap_mode="r"))
+    logger.info("Saving LocalVectorStore …")
+    dense_store.save(index_dir)
+    del dense_store
+    logger.info("LocalVectorStore saved in %.1fs", time.perf_counter() - t0)
 
     # --- build and save BM25Store ---
     from mcp_server.rag.sparse_store import BM25Store
 
     logger.info("Building BM25Store …")
+    t0 = time.perf_counter()
     sparse_store = BM25Store()
     sparse_store.build(chunks)
-
-    # --- persist ---
-    logger.info("Saving index to %s …", index_dir)
-    t0 = time.perf_counter()
-    dense_store.save(index_dir)
+    logger.info("Saving BM25Store …")
     sparse_store.save(index_dir)
-    logger.info("Index saved in %.1fs", time.perf_counter() - t0)
+    del sparse_store
+    logger.info("BM25Store saved in %.1fs", time.perf_counter() - t0)
 
     # --- summary ---
     print()
@@ -212,7 +266,7 @@ def main() -> None:
     print(f"  Offer documents : {n_offers:,}")
     print(f"  Total chunks    : {len(chunks):,}")
     print(f"  Embedding model : {args.embedding_model}")
-    print(f"  Embedding dim   : {provider.dim}")
+    print(f"  Embedding dim   : {emb_dim}")
     print(f"  Index directory : {index_dir.resolve()}")
     print("=" * 52)
 

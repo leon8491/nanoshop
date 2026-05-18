@@ -131,7 +131,8 @@ class LocalVectorStore:
         if len(chunks) != len(embeddings):
             raise ValueError(f"chunks ({len(chunks)}) and embeddings ({len(embeddings)}) length mismatch")
 
-        embeddings = np.array(embeddings, dtype=np.float32)
+        if not (isinstance(embeddings, np.ndarray) and embeddings.dtype == np.float32):
+            embeddings = np.array(embeddings, dtype=np.float32)
 
         if self._embeddings is None:
             self._embeddings = embeddings
@@ -192,13 +193,17 @@ class LocalVectorStore:
 
     def save(self, index_dir: Path | str) -> None:
         """Save chunks to index.json and embeddings to embeddings.npy."""
+        import json as _json
         index_dir = Path(index_dir)
         index_dir.mkdir(parents=True, exist_ok=True)
 
-        index_data = [chunk.model_dump() for chunk in self._chunks]
-        (index_dir / _INDEX_FILE).write_text(
-            json.dumps(index_data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        # Stream-write JSON to avoid building a single giant string in memory.
+        with (index_dir / _INDEX_FILE).open("w", encoding="utf-8") as f:
+            f.write("[\n")
+            for i, chunk in enumerate(self._chunks):
+                suffix = ",\n" if i < len(self._chunks) - 1 else "\n"
+                f.write(_json.dumps(chunk.model_dump(), ensure_ascii=False) + suffix)
+            f.write("]\n")
 
         if self._embeddings is not None:
             np.save(str(index_dir / _EMBEDDINGS_FILE), self._embeddings)

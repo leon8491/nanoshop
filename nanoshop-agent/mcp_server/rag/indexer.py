@@ -19,7 +19,7 @@ class Indexer:
             limit_brands=self._config.max_docs,
             limit_offers=self._config.max_docs,
         )
-        chunks = chunk_documents(docs, self._config.chunk_size)
+        chunks = chunk_documents(docs, self._config.chunk_size, self._config.overlap)
         self._store.add(chunks)
         return len(chunks)
 
