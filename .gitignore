@@ -24,3 +24,8 @@ botpy.log
 nano.*.save
 .DS_Store
 uv.lock
+
+# RAG large files
+nanoshop-agent/mcp_server/rag_eval/datasets/
+nanoshop-agent/mcp_server/rag_eval/outputs/
+.rag_index/
