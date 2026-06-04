@@ -8,6 +8,7 @@ HybridRetriever  — runs all three and fuses results with RRF
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 from mcp_server.rag.config import RAGConfig
@@ -15,6 +16,9 @@ from mcp_server.rag.fusion import reciprocal_rank_fusion
 from mcp_server.rag.schemas import RAGChunk, RAGSearchResult
 from mcp_server.rag.sparse_store import BM25Store
 from mcp_server.rag.vector_store import LocalVectorStore
+
+import logging
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -173,15 +177,32 @@ class HybridRetriever:
         filters: dict[str, Any] | None = None,
     ) -> list[RAGSearchResult]:
         k = top_k if top_k is not None else self._config.top_k
-        # Fetch more candidates per retriever so RRF has enough to merge
         candidate_k = k * 3
 
+        t0 = time.perf_counter()
         dense_results = self._dense.search(query, top_k=candidate_k, filters=filters)
-        sparse_results = self._sparse.search(query, top_k=candidate_k, filters=filters)
-        field_results = self._field.search(query, top_k=candidate_k, filters=filters)
+        t_dense = time.perf_counter() - t0
 
+        t1 = time.perf_counter()
+        sparse_results = self._sparse.search(query, top_k=candidate_k, filters=filters)
+        t_sparse = time.perf_counter() - t1
+
+        t2 = time.perf_counter()
+        field_results = self._field.search(query, top_k=candidate_k, filters=filters)
+        t_field = time.perf_counter() - t2
+
+        t3 = time.perf_counter()
         result_lists = [r for r in [dense_results, sparse_results, field_results] if r]
         if not result_lists:
             return []
+        fused = reciprocal_rank_fusion(result_lists, top_k=k)
+        t_fusion = time.perf_counter() - t3
 
-        return reciprocal_rank_fusion(result_lists, top_k=k)
+        logger.info(
+            "[RAG:hybrid] dense=%.3fs(%d)  sparse=%.3fs(%d)  field=%.3fs(%d)  fusion=%.3fs  fused=%d",
+            t_dense, len(dense_results),
+            t_sparse, len(sparse_results),
+            t_field, len(field_results),
+            t_fusion, len(fused),
+        )
+        return fused

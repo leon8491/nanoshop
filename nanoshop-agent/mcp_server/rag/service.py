@@ -122,8 +122,12 @@ class RAGService:
                 f"No dense index found in {index_dir}. "
                 f"Expected faiss_meta.json or index.json"
             )
-        sparse_store = BM25Store.load(index_dir)
+
+        # Reuse the chunk list already in memory — avoids loading bm25_chunks.pkl
+        # as a second independent copy of 4M chunks.
         chunks = dense_store._chunks
+        sparse_store = BM25Store()
+        sparse_store.build(chunks)
 
         dense = DenseRetriever(dense_store, enc, cfg)
         sparse = SparseRetriever(sparse_store, cfg)
@@ -146,17 +150,32 @@ class RAGService:
 
     def search(self, request: RAGSearchRequest) -> RAGSearchResponse:
         """Run the full pipeline: retrieve → rerank → build evidence."""
+        import time
         filters = dict(request.filters) if request.filters else {}
         if request.doc_type != "all":
             filters["doc_type"] = request.doc_type
 
+        t0 = time.perf_counter()
         candidates = self._hybrid.search(
             request.query,
             top_k=request.top_k * 2,
             filters=filters or None,
         )
+        t_retrieve = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
         results = self._reranker.rerank(request.query, candidates, top_k=request.top_k)
+        t_rerank = time.perf_counter() - t1
+
+        t2 = time.perf_counter()
         evidence = build_evidence(results)
+        t_evidence = time.perf_counter() - t2
+
+        t_total = time.perf_counter() - t0
+        logger.info(
+            "[RAG:pipeline] total=%.3fs  retrieve=%.3fs  rerank=%.3fs  evidence=%.3fs  candidates=%d  results=%d",
+            t_total, t_retrieve, t_rerank, t_evidence, len(candidates), len(results),
+        )
 
         return RAGSearchResponse(
             query=request.query,

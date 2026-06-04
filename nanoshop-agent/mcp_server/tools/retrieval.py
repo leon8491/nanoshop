@@ -6,9 +6,13 @@ BM25 or embedding similarity without changing the public interface.
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Path resolution — works regardless of cwd
@@ -318,11 +322,15 @@ def rag_search_impl(
     """
     svc = _get_rag_service()
     if svc is None:
+        logger.warning("[RAG] Service unavailable: %s", _rag_load_error)
         return {"error": _rag_load_error or "RAGService unavailable"}
 
     resolved_doc_type = doc_type or "all"
     if resolved_doc_type not in ("brand", "offer", "all"):
         return {"error": f"Invalid doc_type '{doc_type}'. Must be 'brand', 'offer', or 'all'."}
+
+    logger.info("[RAG] query=%r  top_k=%d  doc_type=%s  filters=%s", query, top_k, resolved_doc_type, filters)
+    t0 = time.perf_counter()
 
     try:
         from mcp_server.rag.schemas import RAGSearchRequest
@@ -333,20 +341,33 @@ def rag_search_impl(
             filters=filters or {},
         )
         response = svc.search(request)
+        elapsed = time.perf_counter() - t0
+
+        results_out = [
+            {
+                "chunk_id": r.chunk.chunk_id,
+                "doc_id": r.chunk.doc_id,
+                "doc_type": r.chunk.doc_type,
+                "text": r.chunk.text,
+                "score": r.score,
+                "metadata": r.chunk.metadata,
+            }
+            for r in response.results
+        ]
+
+        logger.info(
+            "[RAG] done in %.3fs  total=%d  top results: %s",
+            elapsed,
+            response.total,
+            [(r["doc_id"], round(r["score"], 4)) for r in results_out[:3]],
+        )
+        for i, r in enumerate(results_out):
+            logger.debug("[RAG] result[%d] score=%.4f doc_id=%s text=%r", i, r["score"], r["doc_id"], r["text"][:120])
+
         return {
             "query": response.query,
             "total": response.total,
-            "results": [
-                {
-                    "chunk_id": r.chunk.chunk_id,
-                    "doc_id": r.chunk.doc_id,
-                    "doc_type": r.chunk.doc_type,
-                    "text": r.chunk.text,
-                    "score": r.score,
-                    "metadata": r.chunk.metadata,
-                }
-                for r in response.results
-            ],
+            "results": results_out,
             "evidence": [
                 {
                     "text": e.text,
@@ -358,6 +379,8 @@ def rag_search_impl(
             ],
         }
     except Exception as exc:
+        elapsed = time.perf_counter() - t0
+        logger.error("[RAG] failed after %.3fs: %s", elapsed, exc, exc_info=True)
         return {"error": str(exc)}
 
 
