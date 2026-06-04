@@ -19,11 +19,31 @@ from mcp_server.rag.reranker import RuleBasedReranker
 from mcp_server.rag.retriever import DenseRetriever, FieldRetriever, HybridRetriever, SparseRetriever
 from mcp_server.rag.schemas import RAGChunk, RAGSearchRequest, RAGSearchResponse
 from mcp_server.rag.sparse_store import BM25Store
-from mcp_server.rag.vector_store import LocalVectorStore
+from mcp_server.rag.vector_store import FAISSVectorStore, LocalVectorStore
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _build_dense_store(cfg: RAGConfig, chunks: list[RAGChunk], embeddings: np.ndarray):
+    """Construct and populate the dense store selected by cfg.dense_backend."""
+    if cfg.dense_backend == "numpy":
+        store = LocalVectorStore()
+        store.add_chunks(chunks, embeddings)
+        return store
+    elif cfg.dense_backend in ("faiss_flat", "faiss_ivf"):
+        store = FAISSVectorStore(
+            index_type=cfg.dense_backend,
+            dim=embeddings.shape[1],
+            nlist=cfg.faiss_nlist,
+            nprobe=cfg.faiss_nprobe,
+            train_size=cfg.faiss_train_size,
+            oversample=cfg.faiss_oversample,
+        )
+        store.add_chunks(chunks, embeddings)
+        return store
+    raise ValueError(f"Unknown dense_backend: {cfg.dense_backend!r}")
 
 
 class RAGService:
@@ -63,8 +83,7 @@ class RAGService:
         cfg = config or RAGConfig()
         enc = provider or SentenceTransformerEmbeddingProvider(cfg.embedding_model)
 
-        dense_store = LocalVectorStore()
-        dense_store.add_chunks(chunks, embeddings)
+        dense_store = _build_dense_store(cfg, chunks, embeddings)
 
         sparse_store = BM25Store()
         sparse_store.build(chunks)
@@ -94,7 +113,15 @@ class RAGService:
         cfg = config or RAGConfig()
         enc = provider or SentenceTransformerEmbeddingProvider(cfg.embedding_model)
 
-        dense_store = LocalVectorStore.load(index_dir)
+        if (index_dir / "faiss_meta.json").exists():
+            dense_store = FAISSVectorStore.load(index_dir)
+        elif (index_dir / "index.json").exists():
+            dense_store = LocalVectorStore.load(index_dir)
+        else:
+            raise FileNotFoundError(
+                f"No dense index found in {index_dir}. "
+                f"Expected faiss_meta.json or index.json"
+            )
         sparse_store = BM25Store.load(index_dir)
         chunks = dense_store._chunks
 

@@ -45,12 +45,17 @@ Kindred Dataset (CSV / JSONL)
         ▼
    embeddings.py
    SentenceTransformerEmbeddingProvider
-        │  np.ndarray (N, 384)
+        │  np.ndarray (N, 384)  ← 立即落盘 embeddings.npy，释放内存
         ▼
-┌───────────────────────────────┐
-│  vector_store.py              │  → index.json + embeddings.npy
-│  LocalVectorStore             │
-└───────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│  vector_store.py  (dense_backend 选择)       │
+│  ├─ LocalVectorStore   → index.json          │  numpy 精确余弦
+│  │                       + embeddings.npy    │
+│  ├─ FAISSVectorStore   → faiss.index         │  FAISS 精确 / 近似
+│  │  (faiss_flat / ivf)   + faiss_chunks.pkl  │
+│  │                       + faiss_meta.json   │
+│  └─ InMemoryVectorStore  (仅测试)            │
+└─────────────────────────────────────────────┘
 ┌───────────────────────────────┐
 │  sparse_store.py              │  → bm25_chunks.pkl
 │  BM25Store                    │
@@ -90,7 +95,7 @@ Kindred Dataset (CSV / JSONL)
 | `normalizer.py` | 文本规范化，raw dict → RAGDocument 转换 |
 | `chunking.py` | RAGDocument → RAGChunk 切分 |
 | `embeddings.py` | 文本向量编码（sentence-transformers） |
-| `vector_store.py` | 稠密向量存储，余弦相似度检索 |
+| `vector_store.py` | 稠密向量存储：LocalVectorStore（numpy）/ FAISSVectorStore（faiss_flat / faiss_ivf） |
 | `sparse_store.py` | BM25 稀疏检索存储 |
 | `retriever.py` | Dense / Sparse / Field / Hybrid 检索器 |
 | `fusion.py` | Reciprocal Rank Fusion 多路结果融合 |
@@ -116,10 +121,15 @@ Kindred Dataset (CSV / JSONL)
 | `top_k` | `int` | `10` | 默认检索数量 |
 | `chunk_size` | `int` | `512` | 非结构化文档最大 chunk 字符数 |
 | `overlap` | `int` | `0` | chunk 重叠字符数（保留字段） |
-| `store_type` | `Literal` | `"bm25"` | 向量存储后端（当前仅 numpy 实现） |
+| `store_type` | `Literal` | `"bm25"` | 旧版后端字段（保留兼容） |
+| `dense_backend` | `Literal` | `"numpy"` | 稠密检索后端：`numpy` / `faiss_flat` / `faiss_ivf` |
+| `faiss_nlist` | `int` | `4096` | IVF Voronoi 单元数 |
+| `faiss_nprobe` | `int` | `16` | IVF 查询时探测的单元数 |
+| `faiss_train_size` | `int\|None` | `100000` | IVF 训练向量数上限 |
+| `faiss_oversample` | `int` | `5` | 有 filter 时的超采样倍数 |
 | `max_docs` | `int\|None` | `None` | 加载文档数量上限 |
 
-**便捷路径属性：** `brands_jsonl`, `offers_csv`, `bm25_index_path`, `faiss_index_path`, `faiss_chunks_path`
+**便捷路径属性：** `brands_jsonl`, `offers_csv`, `bm25_index_path`, `faiss_index_path`, `faiss_chunks_path`, `faiss_meta_path`
 
 ---
 
@@ -252,7 +262,7 @@ load_dataset(
 
 ### vector_store.py — 稠密向量存储
 
-**LocalVectorStore**（生产使用）
+**LocalVectorStore**（numpy 精确检索）
 
 内部存储：
 - `_chunks: list[RAGChunk]` — 所有 chunk
@@ -274,6 +284,51 @@ load(index_dir) -> LocalVectorStore     # classmethod，从磁盘恢复
 相似度计算：`scores = embeddings @ query_vec`（向量已归一化，点积 = 余弦相似度）
 
 过滤：先计算全量相似度，再用 numpy mask 将不匹配的 chunk 分数设为 `-inf`，最后 `argpartition` 取 top-k。
+
+---
+
+**FAISSVectorStore**（FAISS 精确 / 近似检索）
+
+支持两种模式：
+
+| 模式 | FAISS 索引类型 | 特点 |
+|---|---|---|
+| `faiss_flat` | `IndexFlatIP` | 精确内积检索，等价于余弦相似度（向量已 L2 归一化） |
+| `faiss_ivf` | `IndexIVFFlat` | IVF 近似检索，需要 train 步骤，适合百万级数据 |
+
+内部存储：
+- `_index: faiss.Index` — FAISS 索引对象
+- `_chunks: list[RAGChunk]` — 与索引行一一对应
+- `_dim`, `_nlist`, `_nprobe`, `_trained`, `_oversample`
+
+核心方法（与 LocalVectorStore 接口兼容）：
+
+```python
+add_chunks(chunks, embeddings)          # IVF 模式下首次调用时自动 train
+similarity_search(
+    query_embedding,
+    top_k=5,
+    filters=None,                       # 超采样 top_k × oversample 后 post-filter
+) -> list[tuple[RAGChunk, float]]
+save(index_dir)                         # 写 faiss.index + faiss_chunks.pkl + faiss_meta.json
+load(index_dir) -> FAISSVectorStore     # classmethod，从磁盘恢复
+```
+
+过滤策略：FAISS 不支持原生 metadata 过滤，因此先检索 `top_k × oversample` 个候选，再逐条 post-filter，直到收集满 `top_k` 个匹配结果。
+
+IVF 训练：`add_chunks` 首次调用时，取前 `train_size` 个向量进行 `index.train()`，之后 `index.add()` 全量向量。
+
+持久化文件：
+
+| 文件 | 内容 |
+|---|---|
+| `faiss.index` | FAISS 二进制索引 |
+| `faiss_chunks.pkl` | chunk 列表的 pickle 序列化 |
+| `faiss_meta.json` | 元信息：dim, index_type, nlist, nprobe, metric, chunk_count |
+
+可选依赖：如果未安装 `faiss-cpu`，构造 `FAISSVectorStore` 时会抛出清晰的 `ImportError`，不影响 numpy / BM25 路径。
+
+---
 
 **InMemoryVectorStore**（测试用）
 - 词元重叠打分：`|query_tokens ∩ chunk_tokens| / |query_tokens|`
@@ -379,6 +434,8 @@ svc = RAGService.build(chunks, embeddings, config)
 svc = RAGService.load(index_dir, config)
 ```
 
+`build` 和 `load` 均通过 `config.dense_backend` 自动选择 `LocalVectorStore` 或 `FAISSVectorStore`，调用方无需感知。
+
 **查询：**
 
 ```python
@@ -403,19 +460,34 @@ resp = svc.search(RAGSearchRequest(query="ASOS discount UK", top_k=5))
 
 ## 4. 索引文件结构
 
-构建完成后，`index_dir/` 包含以下文件：
+构建完成后，`index_dir/` 包含以下文件（根据 `dense_backend` 不同而不同）：
+
+**numpy 后端（默认）：**
 
 ```
 index_dir/
-├── index.json          # LocalVectorStore：所有 RAGChunk 的 JSON 序列化
+├── index.json          # LocalVectorStore：所有 RAGChunk 的 JSON 序列化（流式写入）
 ├── embeddings.npy      # LocalVectorStore：float32 向量矩阵，shape (N, 384)
-└── bm25_chunks.pkl     # BM25Store：chunks 的 pickle 序列化（用于重建 BM25 索引）
+└── bm25_chunks.pkl     # BM25Store：chunks 的 pickle 序列化
+```
+
+**faiss_flat / faiss_ivf 后端：**
+
+```
+index_dir/
+├── faiss.index         # FAISSVectorStore：FAISS 二进制索引
+├── faiss_chunks.pkl    # FAISSVectorStore：chunks 的 pickle 序列化
+├── faiss_meta.json     # FAISSVectorStore：元信息（dim, index_type, nlist, nprobe 等）
+├── embeddings.npy      # 构建过程中间产物，可保留用于重建
+└── bm25_chunks.pkl     # BM25Store：chunks 的 pickle 序列化
 ```
 
 | 文件 | 大小估算（4M docs） | 说明 |
 |---|---|---|
-| `index.json` | ~3-5 GB | 每条 chunk 含完整 metadata |
-| `embeddings.npy` | ~6 GB | 4M × 384 × 4 bytes |
+| `index.json` | ~3-5 GB | 每条 chunk 含完整 metadata，流式写入避免 OOM |
+| `embeddings.npy` | ~6 GB | 4M × 384 × 4 bytes，构建时立即落盘后释放内存 |
+| `faiss.index` | ~6 GB (flat) / ~6 GB (ivf) | FAISS 二进制，flat 与 numpy 大小相近 |
+| `faiss_chunks.pkl` | ~1-2 GB | pickle 序列化，比 JSON 快 10-50 倍 |
 | `bm25_chunks.pkl` | ~1-2 GB | pickle 序列化的 chunk 列表 |
 
 ---
@@ -428,6 +500,11 @@ index_dir/
 | `RAG_INDEX_DIR` | `~/.nanoshop/rag_index` | 索引目录 |
 | `RAG_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | 向量模型 |
 | `RAG_TOP_K` | `10` | 默认检索数量 |
+| `RAG_DENSE_BACKEND` | `numpy` | 稠密检索后端：`numpy` / `faiss_flat` / `faiss_ivf` |
+| `RAG_FAISS_NLIST` | `4096` | IVF Voronoi 单元数（仅 faiss_ivf） |
+| `RAG_FAISS_NPROBE` | `16` | IVF 查询探测单元数（仅 faiss_ivf） |
+| `RAG_FAISS_TRAIN_SIZE` | `100000` | IVF 训练向量数上限（仅 faiss_ivf） |
+| `RAG_FAISS_OVERSAMPLE` | `5` | 有 filter 时的超采样倍数 |
 
 ---
 
@@ -439,5 +516,7 @@ index_dir/
 | `numpy` | 向量计算 | 是 |
 | `sentence-transformers` | 文本向量编码 | 是（推理时） |
 | `rank-bm25` | BM25 稀疏检索 | 是 |
+| `faiss-cpu` | FAISS 向量索引（flat / IVF） | 否（仅 `dense_backend=faiss_*` 时需要） |
 | `pymilvus` | Milvus 向量数据库 | 否（stub，未实现） |
-| `faiss-cpu` | FAISS 向量索引 | 否（预留接口，未实现） |
+
+安装 FAISS 后端：`pip install nanobot-ai[rag]`（包含 sentence-transformers + rank-bm25 + faiss-cpu）

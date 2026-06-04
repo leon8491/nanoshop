@@ -252,3 +252,190 @@ class MilvusVectorStore:
 
     def clear(self) -> None:
         raise NotImplementedError("MilvusVectorStore is not yet implemented")
+
+
+# ---------------------------------------------------------------------------
+# FAISSVectorStore
+# ---------------------------------------------------------------------------
+
+_FAISS_INDEX_FILE = "faiss.index"
+_FAISS_CHUNKS_FILE = "faiss_chunks.pkl"
+_FAISS_META_FILE = "faiss_meta.json"
+
+
+class FAISSVectorStore:
+    """Dense similarity store backed by FAISS (IndexFlatIP or IndexIVFFlat).
+
+    Embeddings are assumed L2-normalised, so inner product equals cosine similarity.
+    Metadata filtering is handled via post-filter with oversampling.
+    """
+
+    def __init__(
+        self,
+        index_type: str = "faiss_flat",
+        dim: int | None = None,
+        nlist: int = 4096,
+        nprobe: int = 16,
+        train_size: int | None = 100_000,
+        oversample: int = 5,
+    ) -> None:
+        try:
+            import faiss  # noqa: F401
+        except ImportError:
+            raise ImportError(
+                "faiss-cpu is required for FAISS vector store. "
+                "Please install faiss-cpu."
+            )
+
+        self._dim = dim
+        self._index_type = index_type
+        self._nlist = nlist
+        self._nprobe = nprobe
+        self._train_size = train_size
+        self._oversample = oversample
+        self._trained = False
+        self._chunks: list[RAGChunk] = []
+        self._index = None
+
+        if dim is not None:
+            self._init_index(dim)
+
+    def _init_index(self, dim: int) -> None:
+        import faiss
+
+        self._dim = dim
+        if self._index_type == "faiss_flat":
+            self._index = faiss.IndexFlatIP(dim)
+        elif self._index_type == "faiss_ivf":
+            quantizer = faiss.IndexFlatIP(dim)
+            self._index = faiss.IndexIVFFlat(
+                quantizer, dim, self._nlist, faiss.METRIC_INNER_PRODUCT
+            )
+        else:
+            raise ValueError(f"Unknown FAISS index_type: {self._index_type!r}")
+
+    # ------------------------------------------------------------------
+    # Mutation
+    # ------------------------------------------------------------------
+
+    def add_chunks(self, chunks: list[RAGChunk], embeddings: np.ndarray) -> None:
+        if len(chunks) != len(embeddings):
+            raise ValueError(
+                f"chunks ({len(chunks)}) and embeddings ({len(embeddings)}) length mismatch"
+            )
+
+        vecs = np.ascontiguousarray(embeddings, dtype=np.float32)
+
+        if self._index is None:
+            self._init_index(vecs.shape[1])
+
+        if self._index_type == "faiss_ivf" and not self._trained:
+            n_train = min(self._train_size or len(vecs), len(vecs))
+            self._index.train(vecs[:n_train])
+            self._trained = True
+
+        self._index.add(vecs)
+        self._chunks.extend(chunks)
+
+    def clear(self) -> None:
+        if self._index is not None:
+            self._index.reset()
+        self._chunks = []
+        self._trained = False
+
+    def __len__(self) -> int:
+        return len(self._chunks)
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def similarity_search(
+        self,
+        query_embedding: np.ndarray,
+        top_k: int = 5,
+        filters: dict[str, Any] | None = None,
+    ) -> list[tuple[RAGChunk, float]]:
+        if not self._chunks or self._index is None:
+            return []
+
+        q = np.ascontiguousarray(
+            np.array(query_embedding, dtype=np.float32).reshape(1, -1)
+        )
+
+        fetch_k = top_k * self._oversample if filters else top_k
+        fetch_k = min(fetch_k, len(self._chunks))
+
+        if self._index_type == "faiss_ivf":
+            self._index.nprobe = self._nprobe
+
+        scores, indices = self._index.search(q, fetch_k)
+
+        results: list[tuple[RAGChunk, float]] = []
+        for score, idx in zip(scores[0], indices[0]):
+            if idx < 0:
+                continue
+            chunk = self._chunks[idx]
+            if filters and not _chunk_matches(chunk, filters):
+                continue
+            results.append((chunk, float(score)))
+            if len(results) == top_k:
+                break
+        return results
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    def save(self, index_dir: Path | str) -> None:
+        import faiss as _faiss
+        import pickle
+
+        index_dir = Path(index_dir)
+        index_dir.mkdir(parents=True, exist_ok=True)
+
+        _faiss.write_index(self._index, str(index_dir / _FAISS_INDEX_FILE))
+
+        with (index_dir / _FAISS_CHUNKS_FILE).open("wb") as f:
+            pickle.dump(self._chunks, f)
+
+        meta = {
+            "dim": self._dim,
+            "index_type": self._index_type,
+            "nlist": self._nlist,
+            "nprobe": self._nprobe,
+            "metric": "inner_product",
+            "chunk_count": len(self._chunks),
+        }
+        (index_dir / _FAISS_META_FILE).write_text(
+            json.dumps(meta, indent=2), encoding="utf-8"
+        )
+
+    @classmethod
+    def load(cls, index_dir: Path | str) -> "FAISSVectorStore":
+        import faiss as _faiss
+        import pickle
+
+        index_dir = Path(index_dir)
+        meta_path = index_dir / _FAISS_META_FILE
+        if not meta_path.exists():
+            raise FileNotFoundError(f"{_FAISS_META_FILE} not found in {index_dir}")
+
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+        store = cls(
+            index_type=meta["index_type"],
+            dim=meta["dim"],
+            nlist=meta.get("nlist", 4096),
+            nprobe=meta.get("nprobe", 16),
+        )
+
+        store._index = _faiss.read_index(str(index_dir / _FAISS_INDEX_FILE))
+        if meta["index_type"] == "faiss_ivf":
+            store._index.nprobe = meta.get("nprobe", 16)
+            store._trained = True
+
+        with (index_dir / _FAISS_CHUNKS_FILE).open("rb") as f:
+            store._chunks = pickle.load(f)
+
+        return store
