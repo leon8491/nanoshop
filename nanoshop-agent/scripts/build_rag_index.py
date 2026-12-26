@@ -35,10 +35,10 @@ logger = logging.getLogger("build_rag_index")
 
 _DEFAULT_DATASET_PATH = os.getenv(
     "KINDRED_DATASET_PATH",
-    "/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset",
+    str(_PKG_ROOT.parent.parent / "kindred-ecommerce-merchant-deals-dataset"),
 )
-_DEFAULT_INDEX_DIR = str(_PKG_ROOT / ".rag_index")
-_DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+_DEFAULT_INDEX_DIR = os.getenv("RAG_INDEX_DIR", str(_PKG_ROOT / ".rag_index"))
+_DEFAULT_EMBEDDING_MODEL = os.getenv("RAG_EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 _DEFAULT_MAX_CHARS = 512
 _DEFAULT_OVERLAP = 0
 

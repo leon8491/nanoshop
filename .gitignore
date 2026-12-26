@@ -29,3 +29,22 @@ uv.lock
 nanoshop-agent/mcp_server/rag_eval/datasets/
 nanoshop-agent/mcp_server/rag_eval/outputs/
 .rag_index/
+
+# Local NanoShop data and generated artifacts
+.env.*
+!.env.example
+nanoshop-dev/
+nanoshop-full/
+nanoshop-share/
+nanoshop-*.zip
+kindred-ecommerce-merchant-deals-dataset/
+full_rag_data/
+test_index/
+nanoshop-agent/**/*.pkl
+nanoshop-agent/**/*.npy
+nanoshop-agent/**/*.index
+nanoshop-agent/**/*.log
+nanoshop-agent/data/csv/
+nanoshop-agent/data/jsonl/
+nanoshop-raw/
+nanoshop-eval/

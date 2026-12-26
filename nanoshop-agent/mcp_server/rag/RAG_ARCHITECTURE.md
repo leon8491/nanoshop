@@ -496,7 +496,7 @@ index_dir/
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `KINDRED_DATASET_PATH` | `/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset` | 数据集根目录 |
+| `KINDRED_DATASET_PATH` | `仓库同级的 kindred-ecommerce-merchant-deals-dataset` | 数据集根目录 |
 | `RAG_INDEX_DIR` | `~/.nanoshop/rag_index` | 索引目录 |
 | `RAG_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | 向量模型 |
 | `RAG_TOP_K` | `10` | 默认检索数量 |

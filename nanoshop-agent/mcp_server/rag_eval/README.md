@@ -16,7 +16,7 @@ mcp_server/rag_eval/
 ├── metrics.py           # compute per-case and aggregate metrics
 ├── report.py            # write JSON / CSV / Markdown / PNG reports
 ├── cli.py               # command-line entry point (4 commands)
-├── datasets/            # bundled JSONL datasets
+├── datasets/            # local JSONL datasets (ignored by Git)
 ├── outputs/             # default report output directory
 └── tests/
     ├── test_schemas.py
@@ -29,14 +29,14 @@ mcp_server/rag_eval/
 
 ## Quick start
 
-All commands are run from `nanoshop-agent/`.
+Run from `nanoshop-agent/` with the dev sample and environment variables from [TEAM.md](../../TEAM.md). Use fresh output paths for a new experiment.
 
 ### 1. Build the eval dataset
 
 ```bash
 python -m mcp_server.rag_eval.cli build-dataset \
-  --brands-path data/jsonl/brands.jsonl \
-  --offers-path data/jsonl/offers.jsonl \
+  --brands-path "$KINDRED_DATASET_PATH/data/jsonl/brands.jsonl" \
+  --offers-path "$KINDRED_DATASET_PATH/data/jsonl/offers.jsonl" \
   --output-path mcp_server/rag_eval/datasets/eval_offers.jsonl \
   --max-offers 1000 \
   --seed 42
@@ -55,9 +55,8 @@ python -m mcp_server.rag_eval.cli run \
   --dataset-path mcp_server/rag_eval/datasets/eval_offers.jsonl \
   --output-path mcp_server/rag_eval/outputs/predictions_current.jsonl \
   --experiment-name current_hybrid_rrf_rule \
-  --index-dir .rag_index \
-  --top-k 10 \
-  --max-cases 200
+  --index-dir "$RAG_INDEX_DIR" \
+  --top-k 10
 ```
 
 Predictions are written incrementally. Re-running the same command resumes from where it left off (already-evaluated `eval_id`s are skipped).
@@ -89,12 +88,12 @@ Output files:
 
 ```bash
 python -m mcp_server.rag_eval.cli eval-all \
-  --brands-path data/jsonl/brands.jsonl \
-  --offers-path data/jsonl/offers.jsonl \
+  --brands-path "$KINDRED_DATASET_PATH/data/jsonl/brands.jsonl" \
+  --offers-path "$KINDRED_DATASET_PATH/data/jsonl/offers.jsonl" \
   --dataset-path mcp_server/rag_eval/datasets/eval_offers.jsonl \
   --output-path mcp_server/rag_eval/outputs/predictions_current.jsonl \
   --output-dir mcp_server/rag_eval/outputs/current_score \
-  --index-dir .rag_index \
+  --index-dir "$RAG_INDEX_DIR" \
   --experiment-name current_hybrid_rrf_rule \
   --top-k 10
 ```

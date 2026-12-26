@@ -45,12 +45,14 @@ nanoshop-agent/
 
 ## 2. 数据路径
 
+先按[开发指南](../../TEAM.md)安装依赖、解压数据包。以下变量使用绝对路径。
+
 | 文件 | 路径 |
 |---|---|
-| brands JSONL | `/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/brands.jsonl` |
-| offers JSONL | `/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/offers.jsonl` |
-| brands CSV | `/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/csv/brands.csv` |
-| offers CSV | `/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/csv/offers.csv` |
+| brands JSONL | `$KINDRED_DATASET_PATH/data/jsonl/brands.jsonl` |
+| offers JSONL | `$KINDRED_DATASET_PATH/data/jsonl/offers.jsonl` |
+| brands CSV | `$KINDRED_DATASET_PATH/data/csv/brands.csv` |
+| offers CSV | `$KINDRED_DATASET_PATH/data/csv/offers.csv` |
 
 数据规模：~84,000 brands，~4,000,000 offers。
 
@@ -59,7 +61,9 @@ nanoshop-agent/
 ## 3. 快速开始（一键脚本）
 
 ```bash
-cd /Users/zhangyiyan/githubproject/nanobot/nanoshop-agent
+cd nanoshop-agent
+export KINDRED_DATASET_PATH="/path/to/nanoshop-dev"
+export RAG_INDEX_DIR="$PWD/.rag_index/nanoshop-dev"
 
 # 默认参数：采样 500 offers，评测 200 cases，top_k=10
 bash scripts/run_eval_pipeline.sh
@@ -80,8 +84,10 @@ EXPERIMENT_NAME=my_experiment bash scripts/run_eval_pipeline.sh
 
 脚本完成后，报告在：
 ```
-mcp_server/rag_eval/outputs/current_score/
+mcp_server/rag_eval/outputs/run.XXXXXXXX/score/
 ```
+
+每次执行生成独立目录。脚本截取前 `MAX_CASES` 条写入 `cases.jsonl`，预测与计分共用这份文件。手动分步操作时也应保持两个输入集一致。
 
 ---
 
@@ -95,12 +101,11 @@ mcp_server/rag_eval/outputs/current_score/
 
 ```bash
 python scripts/build_rag_index.py \
-  --brands-path /Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/brands.jsonl \
-  --offers-path /Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/offers.jsonl \
-  --output-dir  .rag_index
+  --dataset-path "$KINDRED_DATASET_PATH" \
+  --index-dir "$RAG_INDEX_DIR"
 ```
 
-索引构建时间较长（取决于数据量），完成后 `.rag_index/` 目录会持久化，后续评测直接复用。
+索引构建时间较长（取决于数据量），完成后 `$RAG_INDEX_DIR` 目录会持久化，后续评测直接复用。
 
 ---
 
@@ -110,8 +115,8 @@ python scripts/build_rag_index.py \
 
 ```bash
 python -m mcp_server.rag_eval.cli build-dataset \
-  --brands-path /Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/brands.jsonl \
-  --offers-path /Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset/data/jsonl/offers.jsonl \
+  --brands-path "$KINDRED_DATASET_PATH/data/jsonl/brands.jsonl" \
+  --offers-path "$KINDRED_DATASET_PATH/data/jsonl/offers.jsonl" \
   --output-path mcp_server/rag_eval/datasets/eval_offers.jsonl \
   --max-offers  500 \
   --seed        42
@@ -154,10 +159,9 @@ Building dataset from brands.jsonl + offers.jsonl …
 python -m mcp_server.rag_eval.cli run \
   --dataset-path    mcp_server/rag_eval/datasets/eval_offers.jsonl \
   --output-path     mcp_server/rag_eval/outputs/predictions_current.jsonl \
-  --index-dir       .rag_index \
+  --index-dir       "$RAG_INDEX_DIR" \
   --experiment-name current_hybrid_rrf_rule \
-  --top-k           10 \
-  --max-cases       200
+  --top-k           10
 ```
 
 **参数说明：**
@@ -378,7 +382,7 @@ python -m mcp_server.rag_eval.cli build-dataset \
 python -m mcp_server.rag_eval.cli run \
   --dataset-path mcp_server/rag_eval/datasets/eval_small.jsonl \
   --output-path  mcp_server/rag_eval/outputs/predictions_small.jsonl \
-  --index-dir    .rag_index \
+  --index-dir    "$RAG_INDEX_DIR" \
   --experiment-name smoke_test \
   --top-k 10 \
   --max-cases 50
@@ -391,7 +395,7 @@ python -m mcp_server.rag_eval.cli run \
 确认 matplotlib 已安装：
 
 ```bash
-conda run -n nanobot311 pip install matplotlib
+python -m pip install matplotlib
 ```
 
 图表生成失败不会中断报告生成，其他文件（JSON/CSV/MD）仍会正常输出。
@@ -474,6 +478,7 @@ for k in ['hit@1','hit@10','mrr@10','ndcg@10','evidence_hit']:
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
+| `EVAL_DATASET_PATH` | 未设置 | 指定已有评测 JSONL，跳过生成 |
 | `MAX_OFFERS` | 500 | 采样 offer 数量 |
 | `MAX_BRANDS` | （无限制） | 采样 brand 数量 |
 | `SEED` | 42 | 随机种子 |

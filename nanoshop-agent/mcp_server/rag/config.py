@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-_DEFAULT_DATASET_PATH = "/Users/zhangyiyan/githubproject/kindred-ecommerce-merchant-deals-dataset"
+_DEFAULT_DATASET_PATH = Path(__file__).resolve().parents[4] / "kindred-ecommerce-merchant-deals-dataset"
 _DEFAULT_INDEX_DIR = str(Path.home() / ".nanoshop" / "rag_index")
 _DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 

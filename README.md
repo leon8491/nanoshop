@@ -1,3 +1,5 @@
+**NanoShop 团队开发** · [获取数据、运行 RAG 与协作流程](nanoshop-agent/TEAM.md) · [购物工具与接口](nanoshop-agent/README.md)
+
 <div align="center">
   <img src="nanobot_logo.png" alt="nanobot" width="500">
   <h1>nanobot: Ultra-Lightweight Personal AI Agent</h1>

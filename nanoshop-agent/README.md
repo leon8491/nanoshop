@@ -1,5 +1,7 @@
 # nanoshop-agent
 
+[团队开发指南](TEAM.md) · 包含开发样本、全量数据、评测及分支约定。
+
 购物搜索与推荐 MCP server，基于 FastMCP 暴露工具供 nanobot 调用。
 
 包含两个独立功能：
@@ -53,13 +55,10 @@ nanoshop-agent/
 
 ## 依赖安装
 
-在 `nanobot311` conda 环境中安装额外依赖：
+在仓库根目录激活 Python 3.11 环境后安装依赖。
 
 ```bash
-pip install rank-bm25==0.2.2
-pip install sentence-transformers==5.5.0
-pip install faiss-cpu==1.13.2   # 可选，FAISS 接口预留
-pip install "numpy<2"           # 需要 numpy<2 以兼容 PyTorch 2.2
+python -m pip install -e '.[rag,dev]'
 ```
 
 ---
@@ -77,7 +76,7 @@ export KINDRED_DATASET_PATH=/path/to/kindred-ecommerce-merchant-deals-dataset
 kindred-ecommerce-merchant-deals-dataset/
 ├── data/
 │   ├── jsonl/brands.jsonl      # 84,637 品牌（brand_id, name, domains[]）
-│   └── csv/offers.csv          # 4,021,723 优惠（id, brand_id, summary, redeem_url, ...）
+│   └── csv/offers.csv          # 4,021,673 优惠（id, brand_id, summary, redeem_url, ...）
 ```
 
 ### 2. 构建索引
@@ -93,7 +92,7 @@ python scripts/build_rag_index.py --max-docs 100 --index-dir /tmp/rag_test
 
 # 自定义参数
 python scripts/build_rag_index.py \
-    --dataset-path $KINDRED_DATASET_PATH \
+    --dataset-path "$KINDRED_DATASET_PATH" \
     --index-dir .rag_index \
     --embedding-model all-MiniLM-L6-v2 \
     --max-chars 512
@@ -196,15 +195,15 @@ python scripts/eval_rag.py --verbose   # 显示每条 query 的 top-3 结果
 ## 启动 MCP Server
 
 ```bash
-conda run -n nanobot311 python mcp_server/server.py
+python mcp_server/server.py
 ```
 
-nanobot `~/.nanobot/config.json` 中已注册为 stdio MCP server（名称：`nanoshop`）。
+首次使用请按[开发指南](TEAM.md)在本机 `~/.nanobot/config.json` 注册 stdio MCP server。
 
 RAG 索引目录通过环境变量指定（默认 `nanoshop-agent/.rag_index`）：
 
 ```bash
-RAG_INDEX_DIR=/path/to/rag_index conda run -n nanobot311 python mcp_server/server.py
+RAG_INDEX_DIR=/path/to/rag_index python mcp_server/server.py
 ```
 
 ---
@@ -252,7 +251,7 @@ query
 
 ```bash
 cd nanoshop-agent
-conda run -n nanobot311 python -m pytest tests/ -v
+python -m pytest tests/ -v
 ```
 
 当前测试覆盖：130 个测试，覆盖 loaders、normalizer、chunking、vector_store、sparse_store、retriever、fusion、reranker、evidence、service、rag_search tool。
